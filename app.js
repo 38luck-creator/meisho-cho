@@ -1,0 +1,393 @@
+/* 画面の表示と操作 */
+const DEFAULT_RADIUS = 500;      // チェックインできる範囲の標準（m）
+const NEAR_LIMIT = 30;           // 「近く」に出す件数
+const POSITION_MAX_AGE = 5 * 60 * 1000; // 現在地を使い続けてよい時間
+
+const PREFS = PREFECTURES.map((p) => ({
+  code: p.code,
+  name: p.name,
+  shortName: p.name === "北海道" ? p.name : p.name.replace(/[都府県]$/, ""),
+  pos: p.pos,
+  places: p.places.map(([id, name, desc, lat, lng, radius = DEFAULT_RADIUS]) =>
+    ({ id, name, desc, lat, lng, radius, prefCode: p.code, prefName: p.name })),
+}));
+const PLACES = PREFS.flatMap((p) => p.places);
+const PLACE_BY_ID = new Map(PLACES.map((p) => [p.id, p]));
+
+const $ = (id) => document.getElementById(id);
+const view = $("view");
+const sheet = $("sheet");
+const toastBox = $("toast"); // 詳細画面の描き直しで外れることがあるので、ここで覚えておく
+const state = { tab: "map", pref: "13", filter: "all", position: null, nearMessage: "", locating: false };
+
+/* ---------- 小さな道具 ---------- */
+
+// 文字はすべて textContent で入れるので、メモの内容がHTMLとして動くことはない
+function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === "class") el.className = value;
+    else if (key === "onclick" || key === "onchange" || key === "oninput") el.addEventListener(key.slice(2), value);
+    else if (key === "value") el.value = value;
+    else el.setAttribute(key, value === true ? "" : value);
+  }
+  el.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  return el;
+}
+
+function toDateString(date) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+const today = () => toDateString(new Date());
+const showDate = (s) => s.replace(/^(\d+)-0?(\d+)-0?(\d+)$/, "$1年$2月$3日");
+
+function progress(pref) {
+  const total = pref.places.length;
+  const done = pref.places.filter((p) => Store.isVisited(p.id)).length;
+  return { done, total, level: done === 0 ? 0 : done === total ? 4 : Math.ceil((done / total) * 3) };
+}
+
+function distance(lat1, lng1, lat2, lng2) {
+  const rad = Math.PI / 180;
+  const a = Math.sin(((lat2 - lat1) * rad) / 2) ** 2 +
+    Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(((lng2 - lng1) * rad) / 2) ** 2;
+  return 12742000 * Math.asin(Math.sqrt(a));
+}
+const showDistance = (m) =>
+  m < 1000 ? `${Math.round(m / 10) * 10}m` : `${(m / 1000).toFixed(m < 10000 ? 1 : 0)}km`;
+
+let toastTimer;
+function toast(message, undo) {
+  const box = toastBox;
+  box.replaceChildren(message);
+  if (undo) box.append(h("button", { type: "button", onclick: () => { box.hidden = true; undo(); } }, "元に戻す"));
+  // 開いているダイアログの下に隠れないように、その中へ移す
+  (sheet.open ? sheet : document.body).append(box);
+  box.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { box.hidden = true; }, undo ? 6000 : 3500);
+}
+
+// 記録を変える操作は必ずここを通す
+function save(ok, message, undo) {
+  if (!ok) {
+    toast("保存できませんでした。スマホの空き容量を確認してください。");
+    return false;
+  }
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  render();
+  if (message) toast(message, undo);
+  return true;
+}
+
+function ask(text, yes) {
+  const box = $("confirm");
+  return new Promise((resolve) => {
+    let answer = false;
+    const close = (value) => { answer = value; box.close(); };
+    box.replaceChildren(
+      h("p", { id: "confirm-text" }, text),
+      h("div", { class: "actions" },
+        h("button", { type: "button", class: "btn", onclick: () => close(false) }, "やめる"),
+        h("button", { type: "button", class: "btn primary", onclick: () => close(true) }, yes)));
+    box.addEventListener("close", () => resolve(answer), { once: true });
+    box.showModal();
+  });
+}
+
+/* ---------- 地図 ---------- */
+
+function renderMap() {
+  const visitedPrefs = PREFS.filter((p) => progress(p).done > 0).length;
+  const visitedPlaces = PLACES.filter((p) => Store.isVisited(p.id)).length;
+  const standalone = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
+
+  const tiles = PREFS.map((pref) => {
+    const { done, total, level } = progress(pref);
+    const [col, row, w, height] = pref.pos;
+    const tile = h("a", {
+      class: `tile level-${level}`,
+      href: `#list/${pref.code}`,
+      "aria-label": `${pref.name} ${total}か所のうち${done}か所`,
+    }, h("span", { class: "tile-name" }, pref.shortName), h("span", { class: "tile-count" }, `${done}/${total}`));
+    tile.style.gridArea = `${row} / ${col} / span ${height} / span ${w}`;
+    return tile;
+  });
+
+  return [
+    !standalone && Store.isEmpty() && matchMedia("(pointer: coarse)").matches &&
+      h("p", { class: "notice" },
+        "記録を始める前に、ブラウザのメニューから「ホーム画面に追加」をして、そのアイコンから開いてください。ブラウザでつけた記録は引き継がれないことがあります。"),
+    h("div", { class: "map" },
+      h("div", { class: "stats" },
+        h("p", {}, "行った都道府県", h("strong", {}, String(visitedPrefs), h("small", {}, `/${PREFS.length}`))),
+        h("p", {}, "行った場所", h("strong", {}, String(visitedPlaces), h("small", {}, `/${PLACES.length}`)))),
+      tiles,
+      h("ul", { class: "legend", "aria-label": "色の見方" },
+        [["0", "まだ"], ["1", "3分の1まで"], ["2", "3分の2まで"], ["3", "あと少し"], ["4", "すべて訪問"]].map(([level, label]) =>
+          h("li", {}, h("i", { class: `level-${level}` }), label)))),
+  ];
+}
+
+/* ---------- 一覧 ---------- */
+
+function placeRow(place, side) {
+  const { dates } = Store.get(place.id);
+  return h("li", { class: dates.length ? "place visited" : "place" },
+    h("button", { type: "button", class: "place-main", "data-focus": `open-${place.id}`, onclick: () => openPlace(place.id) },
+      h("span", { class: "place-name" }, place.name),
+      h("span", { class: "place-desc" }, place.desc),
+      dates.length > 0 && h("span", { class: "place-date" },
+        dates.length > 1 ? `${showDate(dates[dates.length - 1])}ほか 計${dates.length}回` : showDate(dates[0]))),
+    side);
+}
+
+function visitToday(id) {
+  const date = today();
+  save(Store.addDate(id, date), `${PLACE_BY_ID.get(id).name}を今日の日付で記録しました`,
+    () => save(Store.removeDate(id, date), "取り消しました"));
+}
+
+function renderList() {
+  const pref = PREFS.find((p) => p.code === state.pref);
+  const { done, total, level } = progress(pref);
+  const index = PREFS.indexOf(pref);
+  const go = (code) => { location.hash = `#list/${code}`; };
+  const places = pref.places.filter((p) =>
+    state.filter === "all" || (state.filter === "done") === Store.isVisited(p.id));
+
+  const bar = h("span", { class: `bar-fill level-${level}` });
+  bar.style.width = `${(done / total) * 100}%`;
+
+  return [
+    h("div", { class: "pref-nav" },
+      h("button", { type: "button", class: "btn", disabled: index === 0, "data-focus": "prev", "aria-label": "前の都道府県", onclick: () => go(PREFS[index - 1].code) }, "←"),
+      h("select", { "aria-label": "都道府県", "data-focus": "pref", onchange: (e) => go(e.target.value) },
+        PREFS.map((p) => h("option", { value: p.code, selected: p === pref }, p.name))),
+      h("button", { type: "button", class: "btn", disabled: index === PREFS.length - 1, "data-focus": "next", "aria-label": "次の都道府県", onclick: () => go(PREFS[index + 1].code) }, "→")),
+    h("div", { class: "pref-progress" }, h("span", { class: "bar" }, bar), h("strong", {}, `${done}/${total}`)),
+    h("div", { class: "filters", role: "group", "aria-label": "絞り込み" },
+      [["all", "すべて"], ["done", "行った"], ["todo", "まだ"]].map(([key, label]) =>
+        h("button", { type: "button", "aria-pressed": String(state.filter === key), "data-focus": `filter-${key}`, onclick: () => { state.filter = key; render(); } }, label))),
+    places.length
+      ? h("ul", { class: "places" }, places.map((p) => placeRow(p, Store.isVisited(p.id)
+        ? h("span", { class: "stamp", "aria-label": "訪問ずみ" }, "済")
+        : h("button", { type: "button", class: "btn", "data-focus": `visit-${p.id}`, "aria-label": `${p.name}に今日行った`, onclick: () => visitToday(p.id) }, "行った"))))
+      : h("p", { class: "empty" }, state.filter === "done"
+        ? `${pref.name}で行った場所はまだありません。`
+        : `${pref.name}のランドマークはすべて訪問ずみです。`),
+  ];
+}
+
+/* ---------- 近く ---------- */
+
+function locate() {
+  if (!navigator.geolocation) {
+    state.nearMessage = "このブラウザでは現在地を使えません。";
+    render();
+    return;
+  }
+  state.locating = true;
+  state.nearMessage = "";
+  render();
+  navigator.geolocation.getCurrentPosition((pos) => {
+    const { latitude, longitude, accuracy } = pos.coords;
+    // 現在地は画面に出す間だけ覚えておき、保存も送信もしない
+    state.position = { lat: latitude, lng: longitude, accuracy, time: Date.now() };
+    state.locating = false;
+    render();
+  }, (error) => {
+    state.locating = false;
+    state.position = null;
+    state.nearMessage = error.code === error.PERMISSION_DENIED
+      ? "位置情報が許可されていません。スマホの設定でこのアプリ（ブラウザ）の位置情報を許可してから、もう一度お試しください。"
+      : "現在地を取得できませんでした。空の見える場所で、もう一度お試しください。";
+    render();
+  }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+}
+
+function checkIn(id) {
+  if (!state.position || Date.now() - state.position.time > POSITION_MAX_AGE) {
+    state.position = null;
+    state.nearMessage = "時間がたったので、現在地をもう一度調べてください。";
+    render();
+    return;
+  }
+  visitToday(id);
+}
+
+function renderNear() {
+  const here = state.position;
+  const button = h("button", { type: "button", class: "btn primary wide", "data-focus": "locate", disabled: state.locating, onclick: locate },
+    state.locating ? "現在地を調べています…" : here ? "現在地を調べ直す" : "現在地から探す");
+  if (!here) {
+    return [button,
+      state.nearMessage && h("p", { class: "notice", role: "alert" }, state.nearMessage),
+      h("p", { class: "empty" }, "近くのランドマークを近い順に表示します。すぐそばにいるときはチェックインできます。現在地は保存も送信もしません。")];
+  }
+  const near = PLACES
+    .map((place) => ({ place, d: distance(here.lat, here.lng, place.lat, place.lng) }))
+    .sort((a, b) => a.d - b.d)
+    .slice(0, NEAR_LIMIT);
+  const time = new Date(here.time);
+  return [button,
+    h("p", { class: "near-info" },
+      `${time.getHours()}:${String(time.getMinutes()).padStart(2, "0")} の現在地（誤差 約${showDistance(here.accuracy)}）`),
+    h("ul", { class: "places" }, near.map(({ place, d }) => placeRow(place,
+      h("span", { class: "near-side" },
+        h("span", { class: "near-distance" }, showDistance(d)),
+        d <= place.radius && (Store.get(place.id).dates.includes(today())
+          ? h("span", { class: "near-done" }, "今日記録ずみ")
+          : h("button", { type: "button", class: "btn primary", "data-focus": `checkin-${place.id}`, onclick: () => checkIn(place.id) }, "チェックイン"))))))];
+}
+
+/* ---------- 場所の詳細 ---------- */
+
+function openPlace(id) {
+  renderPlace(id);
+  if (!sheet.open) sheet.showModal();
+  sheet.scrollTop = 0;
+}
+
+function renderPlace(id) {
+  const place = PLACE_BY_ID.get(id);
+  const { dates, memo } = Store.get(id);
+  const refresh = (ok, message, undo) => { 
+    if (!save(ok)) return;
+    renderPlace(id);
+    if (message) toast(message, undo); // 描き直したあとに出す
+  };
+  const remove = (date) => refresh(Store.removeDate(id, date), `${showDate(date)}の記録を消しました`,
+    () => refresh(Store.addDate(id, date)));
+  const checkDate = (value) => {
+    if (!Store.isDate(value)) return "日付を選んでください";
+    if (value > today()) return "今日までの日付を選んでください";
+    if (Store.get(id).dates.includes(value)) return "その日はもう記録しています";
+    return "";
+  };
+  const newDate = h("input", { type: "date", max: today(), value: today(), "aria-label": "訪問日" });
+
+  sheet.replaceChildren(
+    h("div", { class: "sheet-head" },
+      h("div", {}, h("p", { class: "sheet-pref" }, place.prefName), h("h2", { id: "sheet-title" }, place.name)),
+      h("button", { type: "button", class: "text-btn", onclick: () => sheet.close() }, "閉じる")),
+    h("p", {}, place.desc),
+    h("a", {
+      class: "map-link", target: "_blank", rel: "noopener noreferrer",
+      href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${place.name} ${place.prefName}`)}`,
+    }, "Googleマップで開く"),
+    h("h3", {}, "訪問した日"),
+    dates.length
+      ? h("ul", { class: "dates" }, dates.map((date) => h("li", {},
+        h("input", { type: "date", value: date, max: today(), "aria-label": `${showDate(date)}の日付を直す`,
+          onchange: (e) => {
+            const value = e.target.value;
+            if (value === date) return;
+            const problem = checkDate(value);
+            if (problem) { e.target.value = date; toast(problem); return; }
+            refresh(Store.changeDate(id, date, value), "日付を直しました");
+          } }),
+        h("button", { type: "button", class: "text-btn", "aria-label": `${showDate(date)}の記録を消す`, onclick: () => remove(date) }, "消す"))))
+      : h("p", { class: "empty-line" }, "まだ記録がありません。"),
+    h("div", { class: "add-date" }, newDate,
+      h("button", { type: "button", class: "btn primary", onclick: () => {
+        const problem = checkDate(newDate.value);
+        if (problem) { toast(problem); return; }
+        refresh(Store.addDate(id, newDate.value), `${showDate(newDate.value)}の訪問を記録しました`);
+      } }, "この日に行った")),
+    h("h3", {}, h("label", { for: "memo" }, "メモ")),
+    h("textarea", { id: "memo", rows: 4, maxlength: Store.MEMO_MAX, placeholder: "思い出をひとこと（自動で保存されます）", value: memo,
+      oninput: (e) => { if (!Store.setMemo(id, e.target.value)) save(false); } }));
+}
+
+/* ---------- 設定 ---------- */
+
+async function exportRecords() {
+  const name = `名所帖の記録_${today()}.json`;
+  const file = new File([Store.exportText()], name, { type: "application/json" });
+  // スマホでは共有メニューから保存先を選べるようにする
+  if (matchMedia("(pointer: coarse)").matches && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file] });
+      return;
+    } catch (e) {
+      if (e.name === "AbortError") return;
+    }
+  }
+  const url = URL.createObjectURL(file);
+  const link = h("a", { href: url, download: name });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  toast("記録を書き出しました");
+}
+
+async function importRecords(file) {
+  let next;
+  try {
+    next = Store.parse(await file.text());
+  } catch (e) {
+    toast("このファイルは読み込めません。今の記録はそのままです。");
+    return;
+  }
+  const ok = await ask(
+    `今の記録（${Store.count()}か所）を、ファイルの記録（${Store.count(next)}か所）に置き換えます。今の記録は元に戻せません。`, "置き換える");
+  if (ok) save(Store.replaceAll(next), "記録を読み込みました");
+}
+
+function openSettings() {
+  const input = h("input", { type: "file", accept: ".json,application/json", class: "visually-hidden", id: "import-file",
+    onchange: async (e) => {
+      const [file] = e.target.files;
+      if (file) await importRecords(file);
+      e.target.value = "";
+    } });
+  sheet.replaceChildren(
+    h("div", { class: "sheet-head" }, h("h2", { id: "sheet-title" }, "設定"),
+      h("button", { type: "button", class: "text-btn", onclick: () => sheet.close() }, "閉じる")),
+    h("h3", {}, "記録のバックアップ"),
+    h("p", {}, "記録はこのスマホの中だけにあります。アプリやブラウザのデータを消すと、記録も消えます。ときどき書き出しておくと、機種変更のときにも使えます。"),
+    h("div", { class: "actions" },
+      h("button", { type: "button", class: "btn primary", onclick: exportRecords }, "書き出す"),
+      h("button", { type: "button", class: "btn", onclick: () => input.click() }, "読み込む"), input));
+  sheet.showModal();
+}
+
+/* ---------- 画面の切り替え ---------- */
+
+function render() {
+  const focusKey = document.activeElement && document.activeElement.dataset.focus;
+  const content = { map: renderMap, list: renderList, near: renderNear }[state.tab]();
+  view.replaceChildren(...content.filter(Boolean));
+  view.dataset.tab = state.tab;
+  for (const link of document.querySelectorAll(".tabs a")) {
+    if (link.dataset.tab === state.tab) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  if (focusKey) {
+    const target = view.querySelector(`[data-focus="${focusKey}"]`);
+    if (target) target.focus({ preventScroll: true });
+  }
+}
+
+function route() {
+  const [tab, code] = location.hash.slice(1).split("/");
+  state.tab = ["map", "list", "near"].includes(tab) ? tab : "map";
+  if (code && PREFS.some((p) => p.code === code)) state.pref = code;
+  render();
+  scrollTo(0, 0);
+}
+
+sheet.addEventListener("click", (e) => { if (e.target === sheet) sheet.close(); });
+sheet.addEventListener("close", () => { document.body.append(toastBox); render(); });
+$("open-settings").addEventListener("click", openSettings);
+addEventListener("hashchange", route);
+addEventListener("storage", (e) => { if (e.key === Store.KEY) { Store.reload(); render(); } });
+route();
+
+if ("serviceWorker" in navigator && location.protocol !== "file:") {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}

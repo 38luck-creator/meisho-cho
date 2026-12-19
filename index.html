@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'">
+  <title>にほん名所帖</title>
+  <meta name="description" content="都道府県ごとのランドマークと、訪れた記録">
+  <meta name="theme-color" content="#f3f6f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#10201d" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="名所帖">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>にほん名所帖</h1>
+    <button type="button" class="text-btn" id="open-settings">設定</button>
+  </header>
+
+  <main id="view"></main>
+
+  <nav class="tabs" aria-label="画面の切り替え">
+    <a href="#map" data-tab="map">地図</a>
+    <a href="#list" data-tab="list">一覧</a>
+    <a href="#near" data-tab="near">近く</a>
+  </nav>
+
+  <dialog id="sheet" class="sheet" aria-labelledby="sheet-title"></dialog>
+  <dialog id="confirm" class="confirm" aria-labelledby="confirm-text"></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <noscript>このアプリを使うには JavaScript を有効にしてください。</noscript>
+  <script src="data.js"></script>
+  <script src="store.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
