@@ -2,8 +2,9 @@
   訪問の記録の保存（スマホの中の localStorage だけを使う）
 
   保存する形：
-    { version: 1, visits: { "13-01": { dates: ["2026-12-19"], memo: "" } } }
+    { version: 1, visits: { "13-01": { dates: ["2026-12-19"], onsite: ["2026-12-19"], memo: "" } } }
   dates が1つ以上あれば「行った」とみなす。
+  onsite は、dates のうち現在地を確かめて記録した日。ないものは「あとから記録」。
 */
 const Store = (() => {
   const KEY = "landmark-visits";
@@ -19,6 +20,13 @@ const Store = (() => {
     return date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d;
   }
 
+  // 重なりをなくして並べ直す。日付もメモもなければ null
+  function tidy({ dates, onsite = [], memo = "" }) {
+    if (!dates.length && !memo) return null;
+    const sorted = [...new Set(dates)].sort();
+    return { dates: sorted, onsite: sorted.filter((d) => onsite.includes(d)), memo: memo.slice(0, MEMO_MAX) };
+  }
+
   // 形式がおかしければ例外を投げる
   function check(data) {
     if (!data || data.version !== VERSION) throw new Error("version");
@@ -27,9 +35,9 @@ const Store = (() => {
     for (const [id, v] of Object.entries(data.visits)) {
       if (!/^\d{2}-\d{2,}$/.test(id) || !v || !Array.isArray(v.dates) || !v.dates.every(isDate)) throw new Error("visit");
       if (v.memo !== undefined && typeof v.memo !== "string") throw new Error("memo");
-      const dates = [...new Set(v.dates)].sort();
-      const memo = (v.memo || "").slice(0, MEMO_MAX);
-      if (dates.length || memo) result[id] = { dates, memo };
+      if (v.onsite !== undefined && !Array.isArray(v.onsite)) throw new Error("onsite");
+      const record = tidy(v);
+      if (record) result[id] = record;
     }
     return result;
   }
@@ -63,14 +71,13 @@ const Store = (() => {
 
   function get(id) {
     const v = visits[id];
-    return v ? { dates: [...v.dates], memo: v.memo } : { dates: [], memo: "" };
+    return v ? { dates: [...v.dates], onsite: [...v.onsite], memo: v.memo } : { dates: [], onsite: [], memo: "" };
   }
 
   function set(id, record) {
     const next = { ...visits };
-    const dates = [...new Set(record.dates)].sort();
-    const memo = record.memo.slice(0, MEMO_MAX);
-    if (dates.length || memo) next[id] = { dates, memo };
+    const tidied = tidy(record);
+    if (tidied) next[id] = tidied;
     else delete next[id];
     return commit(next);
   }
@@ -80,11 +87,12 @@ const Store = (() => {
     isDate,
     get,
     isVisited: (id) => Boolean(visits[id] && visits[id].dates.length),
+    isOnsite: (id) => Boolean(visits[id] && visits[id].onsite.length),
     count: (target = visits) => Object.values(target).filter((v) => v.dates.length).length,
     isEmpty: () => Object.keys(visits).length === 0,
-    addDate(id, date) {
+    addDate(id, date, onsite = false) {
       const v = get(id);
-      return set(id, { ...v, dates: [...v.dates, date] });
+      return set(id, { ...v, dates: [...v.dates, date], onsite: onsite ? [...v.onsite, date] : v.onsite });
     },
     removeDate(id, date) {
       const v = get(id);

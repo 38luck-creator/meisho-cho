@@ -94,7 +94,10 @@ button { cursor: pointer; }
 .place-desc { font-size: 14px; color: var(--muted); }
 .place-date { font-size: 13px; color: var(--accent); }
 .place-photos { font-size: 13px; color: var(--muted); }
+.stamp-note { margin-top: 16px; font-size: 13px; color: var(--muted); }
 .stamp { flex: none; display: grid; place-items: center; width: 44px; height: 44px; margin-right: 8px; border: 2px solid var(--accent); border-radius: 50%; color: var(--accent); font-weight: 700; transform: rotate(-10deg); }
+
+.stamp.later { border: 2px dashed var(--muted); color: var(--muted); font-weight: 400; }
 
 /* 近く */
 .near-info { margin: 12px 0 0; font-size: 13px; color: var(--muted); }
@@ -119,6 +122,9 @@ dialog::backdrop { background: rgb(0 0 0 / 0.5); }
 .map-link { display: inline-flex; align-items: center; min-height: 44px; color: inherit; text-underline-offset: 4px; }
 .dates li { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .empty-line { margin-bottom: 8px; color: var(--muted); }
+.onsite-date { flex: 1; display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 0 12px; border: 1px solid var(--accent); border-radius: 8px; }
+.onsite-date b { font-size: 13px; color: var(--accent); }
+.here { margin-bottom: 8px; }
 .add-date { display: flex; gap: 8px; }
 input[type="date"], textarea { border: 1px solid var(--line); border-radius: 8px; background: var(--bg); padding: 0 12px; }
 input[type="date"] { flex: 1; min-width: 0; min-height: 44px; }

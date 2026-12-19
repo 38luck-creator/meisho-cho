@@ -1,5 +1,6 @@
 /* 画面の表示と操作 */
-const DEFAULT_RADIUS = 500;      // チェックインできる範囲の標準（m）
+const DEFAULT_RADIUS = 200;      // 現地で記録できる範囲の標準（m）
+const ACCURACY_MAX = 100;        // GPSの誤差として範囲に足してよい上限（m）
 const NEAR_LIMIT = 30;           // 「近く」に出す件数
 const POSITION_MAX_AGE = 5 * 60 * 1000; // 現在地を使い続けてよい時間
 
@@ -19,7 +20,7 @@ const view = $("view");
 const sheet = $("sheet");
 const viewer = $("viewer");
 const toastBox = $("toast"); // 詳細画面の描き直しで外れることがあるので、ここで覚えておく
-const state = { tab: "map", pref: "13", filter: "all", position: null, nearMessage: "", locating: false };
+const state = { tab: "map", pref: "13", filter: "all", position: null, nearMessage: "", locating: false, checking: null };
 
 /* ---------- 小さな道具 ---------- */
 
@@ -103,6 +104,7 @@ function ask(text, yes) {
 function renderMap() {
   const visitedPrefs = PREFS.filter((p) => progress(p).done > 0).length;
   const visitedPlaces = PLACES.filter((p) => Store.isVisited(p.id)).length;
+  const onsitePlaces = PLACES.filter((p) => Store.isOnsite(p.id)).length;
   const standalone = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
 
   const tiles = PREFS.map((pref) => {
@@ -124,7 +126,8 @@ function renderMap() {
     h("div", { class: "map" },
       h("div", { class: "stats" },
         h("p", {}, "行った都道府県", h("strong", {}, String(visitedPrefs), h("small", {}, `/${PREFS.length}`))),
-        h("p", {}, "行った場所", h("strong", {}, String(visitedPlaces), h("small", {}, `/${PLACES.length}`)))),
+        h("p", {}, "行った場所", h("strong", {}, String(visitedPlaces), h("small", {}, `/${PLACES.length}`))),
+        h("p", {}, `うち現地で記録 ${onsitePlaces}か所`)),
       tiles,
       h("ul", { class: "legend", "aria-label": "色の見方" },
         [["0", "まだ"], ["1", "3分の1まで"], ["2", "3分の2まで"], ["3", "あと少し"], ["4", "すべて訪問"]].map(([level, label]) =>
@@ -147,10 +150,79 @@ function placeRow(place, side) {
     side);
 }
 
-function visitToday(id) {
+/* ---------- 現地での記録 ---------- */
+
+// 現在地は画面に出す間だけ覚えておき、保存も送信もしない
+function getPosition() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) {
+      reject(new Error("このブラウザでは現在地を使えません。"));
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(({ coords }) => {
+      resolve({ lat: coords.latitude, lng: coords.longitude, accuracy: coords.accuracy, time: Date.now() });
+    }, (error) => {
+      reject(new Error(error.code === error.PERMISSION_DENIED
+        ? "位置情報が許可されていません。スマホの設定でこのアプリ（ブラウザ）の位置情報を許可してから、もう一度お試しください。"
+        : "現在地を取得できませんでした。空の見える場所で、もう一度お試しください。"));
+    }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+  });
+}
+
+const distanceTo = (place, here) => distance(here.lat, here.lng, place.lat, place.lng);
+// GPSの誤差の分だけ範囲を広げる。誤差が大きすぎるときに遠くから記録できないよう、上限をつける
+const rangeOf = (place, here) => place.radius + Math.min(here.accuracy, ACCURACY_MAX);
+
+// 一覧と、開いていればその場所の詳細を描き直す
+function redraw(id) {
+  render();
+  if (album && album.id === id) renderPlace(id);
+}
+
+function recordOnsite(id) {
   const date = today();
-  save(Store.addDate(id, date), `${PLACE_BY_ID.get(id).name}を今日の日付で記録しました`,
-    () => save(Store.removeDate(id, date), "取り消しました"));
+  const had = Store.get(id).dates.includes(date); // 「あとから記録」ずみの日なら、現地の記録に格上げする
+  if (!save(Store.addDate(id, date, true))) return;
+  redraw(id);
+  toast(`${PLACE_BY_ID.get(id).name}を現地で記録しました`, () => {
+    if (!save(Store.removeDate(id, date) && (!had || Store.addDate(id, date)))) return;
+    redraw(id);
+    toast("取り消しました");
+  });
+}
+
+async function visitHere(id) {
+  if (state.checking) return;
+  const place = PLACE_BY_ID.get(id);
+  state.checking = id;
+  redraw(id);
+  let here = null;
+  let problem = "";
+  try {
+    here = await getPosition();
+  } catch (e) {
+    problem = e.message;
+  }
+  state.checking = null;
+  redraw(id);
+  if (here) {
+    const d = distanceTo(place, here);
+    const range = rangeOf(place, here);
+    if (d <= range) {
+      recordOnsite(id);
+      return;
+    }
+    problem = `${place.name}まで約${showDistance(d + 5)}です。現地で記録できるのは、約${showDistance(range)}以内にいるときです。`;
+    if (here.accuracy > ACCURACY_MAX) {
+      problem += `今は現在地の誤差が約${showDistance(here.accuracy)}あります。スマホの設定で「正確な位置情報」がオンか確かめ、空の見える場所でもう一度お試しください。`;
+    }
+  }
+  if (await ask(problem, "あとから記録") && !(album && album.id === id)) openPlace(id);
+}
+
+function stamp(id) {
+  const onsite = Store.isOnsite(id);
+  return h("span", { class: onsite ? "stamp" : "stamp later", role: "img", "aria-label": onsite ? "現地で記録ずみ" : "あとから記録ずみ" }, "済");
 }
 
 function renderList() {
@@ -176,39 +248,30 @@ function renderList() {
         h("button", { type: "button", "aria-pressed": String(state.filter === key), "data-focus": `filter-${key}`, onclick: () => { state.filter = key; render(); } }, label))),
     places.length
       ? h("ul", { class: "places" }, places.map((p) => placeRow(p, Store.isVisited(p.id)
-        ? h("span", { class: "stamp", "aria-label": "訪問ずみ" }, "済")
-        : h("button", { type: "button", class: "btn", "data-focus": `visit-${p.id}`, "aria-label": `${p.name}に今日行った`, onclick: () => visitToday(p.id) }, "行った"))))
+        ? stamp(p.id)
+        : h("button", { type: "button", class: "btn", "data-focus": `visit-${p.id}`, "aria-label": `${p.name}に行った。現在地を確かめて記録`, disabled: Boolean(state.checking), onclick: () => visitHere(p.id) },
+          state.checking === p.id ? "確認中…" : "行った"))))
       : h("p", { class: "empty" }, state.filter === "done"
         ? `${pref.name}で行った場所はまだありません。`
         : `${pref.name}のランドマークはすべて訪問ずみです。`),
+    h("p", { class: "stamp-note" }, "「行った」は、現地にいるときに押すと赤い「済」が付きます。過去の訪問は、場所の名前を押して「あとから記録」で残せます（薄い「済」）。"),
   ];
 }
 
 /* ---------- 近く ---------- */
 
-function locate() {
-  if (!navigator.geolocation) {
-    state.nearMessage = "このブラウザでは現在地を使えません。";
-    render();
-    return;
-  }
+async function locate() {
   state.locating = true;
   state.nearMessage = "";
   render();
-  navigator.geolocation.getCurrentPosition((pos) => {
-    const { latitude, longitude, accuracy } = pos.coords;
-    // 現在地は画面に出す間だけ覚えておき、保存も送信もしない
-    state.position = { lat: latitude, lng: longitude, accuracy, time: Date.now() };
-    state.locating = false;
-    render();
-  }, (error) => {
-    state.locating = false;
+  try {
+    state.position = await getPosition();
+  } catch (e) {
     state.position = null;
-    state.nearMessage = error.code === error.PERMISSION_DENIED
-      ? "位置情報が許可されていません。スマホの設定でこのアプリ（ブラウザ）の位置情報を許可してから、もう一度お試しください。"
-      : "現在地を取得できませんでした。空の見える場所で、もう一度お試しください。";
-    render();
-  }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+    state.nearMessage = e.message;
+  }
+  state.locating = false;
+  render();
 }
 
 function checkIn(id) {
@@ -218,7 +281,7 @@ function checkIn(id) {
     render();
     return;
   }
-  visitToday(id);
+  recordOnsite(id);
 }
 
 function renderNear() {
@@ -231,7 +294,7 @@ function renderNear() {
       h("p", { class: "empty" }, "近くのランドマークを近い順に表示します。すぐそばにいるときはチェックインできます。現在地は保存も送信もしません。")];
   }
   const near = PLACES
-    .map((place) => ({ place, d: distance(here.lat, here.lng, place.lat, place.lng) }))
+    .map((place) => ({ place, d: distanceTo(place, here) }))
     .sort((a, b) => a.d - b.d)
     .slice(0, NEAR_LIMIT);
   const time = new Date(here.time);
@@ -241,7 +304,7 @@ function renderNear() {
     h("ul", { class: "places" }, near.map(({ place, d }) => placeRow(place,
       h("span", { class: "near-side" },
         h("span", { class: "near-distance" }, showDistance(d)),
-        d <= place.radius && (Store.get(place.id).dates.includes(today())
+        d <= rangeOf(place, here) && (Store.get(place.id).onsite.includes(today())
           ? h("span", { class: "near-done" }, "今日記録ずみ")
           : h("button", { type: "button", class: "btn primary", "data-focus": `checkin-${place.id}`, onclick: () => checkIn(place.id) }, "チェックイン"))))))];
 }
@@ -257,14 +320,14 @@ function openPlace(id) {
 
 function renderPlace(id) {
   const place = PLACE_BY_ID.get(id);
-  const { dates, memo } = Store.get(id);
+  const { dates, onsite, memo } = Store.get(id);
   const refresh = (ok, message, undo) => { 
     if (!save(ok)) return;
     renderPlace(id);
     if (message) toast(message, undo); // 描き直したあとに出す
   };
   const remove = (date) => refresh(Store.removeDate(id, date), `${showDate(date)}の記録を消しました`,
-    () => refresh(Store.addDate(id, date)));
+    () => refresh(Store.addDate(id, date, onsite.includes(date))));
   const checkDate = (value) => {
     if (!Store.isDate(value)) return "日付を選んでください";
     if (value > today()) return "今日までの日付を選んでください";
@@ -284,8 +347,9 @@ function renderPlace(id) {
     }, "Googleマップで開く"),
     h("h3", {}, "訪問した日"),
     dates.length
-      ? h("ul", { class: "dates" }, dates.map((date) => h("li", {},
-        h("input", { type: "date", value: date, max: today(), "aria-label": `${showDate(date)}の日付を直す`,
+      ? h("ul", { class: "dates" }, dates.map((date) => h("li", {}, onsite.includes(date)
+        ? h("span", { class: "onsite-date" }, showDate(date), h("b", {}, "現地で記録"))
+        : h("input", { type: "date", value: date, max: today(), "aria-label": `${showDate(date)}の日付を直す`,
           onchange: (e) => {
             const value = e.target.value;
             if (value === date) return;
@@ -295,12 +359,16 @@ function renderPlace(id) {
           } }),
         h("button", { type: "button", class: "text-btn", "aria-label": `${showDate(date)}の記録を消す`, onclick: () => remove(date) }, "消す"))))
       : h("p", { class: "empty-line" }, "まだ記録がありません。"),
+    onsite.includes(today())
+      ? h("p", { class: "empty-line" }, "今日は現地で記録ずみです。")
+      : h("button", { type: "button", class: "btn primary wide here", disabled: Boolean(state.checking), onclick: () => visitHere(id) },
+        state.checking === id ? "現在地を確かめています…" : "今ここにいる（現地で記録）"),
     h("div", { class: "add-date" }, newDate,
-      h("button", { type: "button", class: "btn primary", onclick: () => {
+      h("button", { type: "button", class: "btn", onclick: () => {
         const problem = checkDate(newDate.value);
         if (problem) { toast(problem); return; }
-        refresh(Store.addDate(id, newDate.value), `${showDate(newDate.value)}の訪問を記録しました`);
-      } }, "この日に行った")),
+        refresh(Store.addDate(id, newDate.value), `${showDate(newDate.value)}の訪問をあとから記録しました`);
+      } }, "あとから記録")),
     h("h3", {}, "写真"),
     photoSection(id),
     h("h3", {}, h("label", { for: "memo" }, "メモ")),
