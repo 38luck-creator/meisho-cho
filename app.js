@@ -17,6 +17,7 @@ const PLACE_BY_ID = new Map(PLACES.map((p) => [p.id, p]));
 const $ = (id) => document.getElementById(id);
 const view = $("view");
 const sheet = $("sheet");
+const viewer = $("viewer");
 const toastBox = $("toast"); // 詳細画面の描き直しで外れることがあるので、ここで覚えておく
 const state = { tab: "map", pref: "13", filter: "all", position: null, nearMessage: "", locating: false };
 
@@ -135,12 +136,14 @@ function renderMap() {
 
 function placeRow(place, side) {
   const { dates } = Store.get(place.id);
+  const photos = Photos.count(place.id);
   return h("li", { class: dates.length ? "place visited" : "place" },
     h("button", { type: "button", class: "place-main", "data-focus": `open-${place.id}`, onclick: () => openPlace(place.id) },
       h("span", { class: "place-name" }, place.name),
       h("span", { class: "place-desc" }, place.desc),
       dates.length > 0 && h("span", { class: "place-date" },
-        dates.length > 1 ? `${showDate(dates[dates.length - 1])}ほか 計${dates.length}回` : showDate(dates[0]))),
+        dates.length > 1 ? `${showDate(dates[dates.length - 1])}ほか 計${dates.length}回` : showDate(dates[0])),
+      photos > 0 && h("span", { class: "place-photos" }, `写真${photos}枚`)),
     side);
 }
 
@@ -246,6 +249,7 @@ function renderNear() {
 /* ---------- 場所の詳細 ---------- */
 
 function openPlace(id) {
+  closePhotos();
   renderPlace(id);
   if (!sheet.open) sheet.showModal();
   sheet.scrollTop = 0;
@@ -297,16 +301,137 @@ function renderPlace(id) {
         if (problem) { toast(problem); return; }
         refresh(Store.addDate(id, newDate.value), `${showDate(newDate.value)}の訪問を記録しました`);
       } }, "この日に行った")),
+    h("h3", {}, "写真"),
+    photoSection(id),
     h("h3", {}, h("label", { for: "memo" }, "メモ")),
     h("textarea", { id: "memo", rows: 4, maxlength: Store.MEMO_MAX, placeholder: "思い出をひとこと（自動で保存されます）", value: memo,
       oninput: (e) => { if (!Store.setMemo(id, e.target.value)) save(false); } }));
 }
 
+/* ---------- 写真 ---------- */
+
+const PHOTO_ERROR = "写真を保存できませんでした。スマホの空き容量を確認してください。";
+
+// 開いている場所の写真。日付などを直して詳細を描き直しても、読み込み直さずに使い回す
+let album = null;
+
+function closePhotos() {
+  if (album) album.urls.forEach((url) => URL.revokeObjectURL(url));
+  album = null;
+}
+
+function photoSection(id) {
+  if (!album || album.id !== id) {
+    closePhotos();
+    album = { id, urls: [], busy: false, el: h("div", { class: "photos" }) };
+    loadPhotos(album);
+  }
+  return album.el;
+}
+
+async function loadPhotos(target) {
+  const { id } = target;
+  let photos;
+  try {
+    photos = await Photos.list(id);
+  } catch (e) {
+    target.el.replaceChildren(h("p", { class: "empty-line" }, "このブラウザでは写真を使えません。"));
+    return;
+  }
+  if (album !== target) return; // 読み込む間に、ほかの場所が開かれた
+  target.urls.forEach((url) => URL.revokeObjectURL(url));
+  target.urls = photos.map((p) => URL.createObjectURL(new Blob([p.data], { type: "image/jpeg" })));
+
+  const input = h("input", { type: "file", accept: "image/*", multiple: true, class: "visually-hidden", tabindex: "-1", "aria-hidden": "true",
+    onchange: (e) => addPhotos(target, [...e.target.files]) });
+  target.el.replaceChildren(
+    photos.length > 0 && h("ul", { class: "photo-grid" }, photos.map((photo, i) => h("li", {},
+      h("button", { type: "button", "aria-label": `${i + 1}枚目の写真を大きく見る`, onclick: () => openPhoto(target, photo, target.urls[i]) },
+        h("img", { src: target.urls[i], alt: "" }))))) || "",
+    photos.length < Photos.LIMIT
+      ? h("button", { type: "button", class: "btn wide", disabled: target.busy, onclick: () => input.click() },
+        target.busy ? "写真を追加しています…" : "写真を追加")
+      : h("p", { class: "empty-line" }, `1か所に付けられる写真は${Photos.LIMIT}枚までです。`),
+    input);
+}
+
+async function addPhotos(target, files) {
+  if (!files.length || target.busy) return;
+  const room = Photos.LIMIT - Photos.count(target.id);
+  let added = 0;
+  let unreadable = 0;
+  let full = false;
+  target.busy = true;
+  await loadPhotos(target);
+  for (const file of files.slice(0, room)) {
+    let data;
+    try {
+      data = await Photos.shrink(file);
+    } catch (e) {
+      unreadable += 1;
+      continue;
+    }
+    try {
+      await Photos.add(target.id, data);
+      added += 1;
+    } catch (e) {
+      full = true;
+      break;
+    }
+  }
+  target.busy = false;
+  await loadPhotos(target);
+  if (added) save(true); // 一覧の枚数を描き直し、データを消されにくくする
+  const notes = [];
+  if (added) notes.push(`写真を${added}枚追加しました。`);
+  if (full) notes.push(PHOTO_ERROR);
+  if (unreadable) notes.push(`${unreadable}枚は読み込めませんでした。`);
+  if (files.length > room) notes.push(`1か所${Photos.LIMIT}枚までなので、残りは追加していません。`);
+  toast(notes.join(""));
+}
+
+function openPhoto(target, photo, url) {
+  const change = async (work, message, undo) => {
+    try {
+      await work();
+    } catch (e) {
+      toast(PHOTO_ERROR);
+      return;
+    }
+    await loadPhotos(target);
+    render();
+    toast(message, undo);
+  };
+  viewer.replaceChildren(
+    h("img", { src: url, alt: `${PLACE_BY_ID.get(target.id).name}の写真` }),
+    h("div", { class: "actions" },
+      h("button", { type: "button", class: "btn", onclick: () => {
+        viewer.close();
+        change(() => Photos.remove(photo.id), "写真を消しました",
+          () => change(() => Photos.restore(photo), "写真を戻しました"));
+      } }, "この写真を消す"),
+      h("button", { type: "button", class: "btn primary", onclick: () => viewer.close() }, "閉じる")));
+  viewer.showModal();
+}
+
 /* ---------- 設定 ---------- */
 
-async function exportRecords() {
+async function exportRecords(withPhotos) {
   const name = `名所帖の記録_${today()}.json`;
-  const file = new File([Store.exportText()], name, { type: "application/json" });
+  const type = "application/json";
+  let file = new File([Store.exportText()], name, { type });
+  if (withPhotos) {
+    toast("写真をまとめています…");
+    try {
+      const parts = await Photos.exportParts();
+      file = new File([Store.exportText().slice(0, -1), ',"photos":[', ...parts, "]}"], name, { type });
+    } catch (e) {
+      toast("写真をまとめられませんでした。記録だけの書き出しをお試しください。");
+      return;
+    }
+    // 時間がたつと共有メニューを開けなくなるため、もう一度押してもらう
+    if (!(await ask(`写真${Photos.total()}枚を含むファイルができました（約${Math.max(1, Math.round(file.size / 1e6))}MB）。`, "保存する"))) return;
+  }
   // スマホでは共有メニューから保存先を選べるようにする
   if (matchMedia("(pointer: coarse)").matches && navigator.canShare && navigator.canShare({ files: [file] })) {
     try {
@@ -327,15 +452,34 @@ async function exportRecords() {
 
 async function importRecords(file) {
   let next;
+  let photos = null; // 写真を含まないファイルなら null のまま
   try {
-    next = Store.parse(await file.text());
+    const data = JSON.parse(await file.text());
+    next = Store.check(data);
+    if (data.photos !== undefined) photos = Photos.decode(data.photos);
   } catch (e) {
     toast("このファイルは読み込めません。今の記録はそのままです。");
     return;
   }
-  const ok = await ask(
-    `今の記録（${Store.count()}か所）を、ファイルの記録（${Store.count(next)}か所）に置き換えます。今の記録は元に戻せません。`, "置き換える");
-  if (ok) save(Store.replaceAll(next), "記録を読み込みました");
+  const ok = await ask(photos
+    ? `今の記録（${Store.count()}か所、写真${Photos.total()}枚）を、ファイルの記録（${Store.count(next)}か所、写真${photos.length}枚）に置き換えます。今の記録と写真は元に戻せません。`
+    : `今の記録（${Store.count()}か所）を、ファイルの記録（${Store.count(next)}か所）に置き換えます。今の記録は元に戻せません。${Photos.total() ? "写真はそのまま残ります。" : ""}`,
+  "置き換える");
+  if (!ok) return;
+  const before = Store.all();
+  if (!save(Store.replaceAll(next))) return;
+  if (photos) {
+    try {
+      await Photos.replaceAll(photos);
+    } catch (e) {
+      Store.replaceAll(before); // 写真が入らなければ、記録も元に戻す
+      render();
+      toast("写真を保存できなかったため、読み込みをやめました。今の記録はそのままです。");
+      return;
+    }
+  }
+  openSettings();
+  save(true, "記録を読み込みました");
 }
 
 function openSettings() {
@@ -345,15 +489,18 @@ function openSettings() {
       if (file) await importRecords(file);
       e.target.value = "";
     } });
+  const photos = Photos.total();
+  closePhotos();
   sheet.replaceChildren(
     h("div", { class: "sheet-head" }, h("h2", { id: "sheet-title" }, "設定"),
       h("button", { type: "button", class: "text-btn", onclick: () => sheet.close() }, "閉じる")),
     h("h3", {}, "記録のバックアップ"),
-    h("p", {}, "記録はこのスマホの中だけにあります。アプリやブラウザのデータを消すと、記録も消えます。ときどき書き出しておくと、機種変更のときにも使えます。"),
-    h("div", { class: "actions" },
-      h("button", { type: "button", class: "btn primary", onclick: exportRecords }, "書き出す"),
+    h("p", {}, "記録と写真はこのスマホの中だけにあります。アプリやブラウザのデータを消すと、どちらも消えます。ときどき書き出しておくと、機種変更のときにも使えます。"),
+    h("div", { class: "actions stack" },
+      photos > 0 && h("button", { type: "button", class: "btn primary", onclick: () => exportRecords(true) }, `記録と写真${photos}枚を書き出す`),
+      h("button", { type: "button", class: photos ? "btn" : "btn primary", onclick: () => exportRecords(false) }, photos ? "記録だけ書き出す" : "書き出す"),
       h("button", { type: "button", class: "btn", onclick: () => input.click() }, "読み込む"), input));
-  sheet.showModal();
+  if (!sheet.open) sheet.showModal();
 }
 
 /* ---------- 画面の切り替え ---------- */
@@ -382,11 +529,13 @@ function route() {
 }
 
 sheet.addEventListener("click", (e) => { if (e.target === sheet) sheet.close(); });
-sheet.addEventListener("close", () => { document.body.append(toastBox); render(); });
+sheet.addEventListener("close", () => { closePhotos(); document.body.append(toastBox); render(); });
+viewer.addEventListener("click", (e) => { if (e.target === viewer) viewer.close(); });
 $("open-settings").addEventListener("click", openSettings);
 addEventListener("hashchange", route);
 addEventListener("storage", (e) => { if (e.key === Store.KEY) { Store.reload(); render(); } });
 route();
+Photos.ready.then(() => { if (Photos.total()) render(); }, () => {});
 
 if ("serviceWorker" in navigator && location.protocol !== "file:") {
   navigator.serviceWorker.register("sw.js").catch(() => {});

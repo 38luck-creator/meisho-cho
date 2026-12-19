@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'">
   <title>にほん名所帖</title>
   <meta name="description" content="都道府県ごとのランドマークと、訪れた記録">
   <meta name="theme-color" content="#f3f6f4" media="(prefers-color-scheme: light)">
@@ -30,12 +30,14 @@
   </nav>
 
   <dialog id="sheet" class="sheet" aria-labelledby="sheet-title"></dialog>
+  <dialog id="viewer" class="viewer" aria-label="写真"></dialog>
   <dialog id="confirm" class="confirm" aria-labelledby="confirm-text"></dialog>
   <div id="toast" class="toast" role="status" hidden></div>
 
   <noscript>このアプリを使うには JavaScript を有効にしてください。</noscript>
   <script src="data.js"></script>
   <script src="store.js"></script>
+  <script src="photos.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

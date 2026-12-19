@@ -20,8 +20,7 @@ const Store = (() => {
   }
 
   // 形式がおかしければ例外を投げる
-  function parse(text) {
-    const data = JSON.parse(text);
+  function check(data) {
     if (!data || data.version !== VERSION) throw new Error("version");
     if (!data.visits || typeof data.visits !== "object" || Array.isArray(data.visits)) throw new Error("visits");
     const result = {};
@@ -39,7 +38,7 @@ const Store = (() => {
     const text = localStorage.getItem(KEY);
     if (!text) return {};
     try {
-      return parse(text);
+      return check(JSON.parse(text));
     } catch (e) {
       // 読めない記録は捨てずに、別の名前で残しておく
       localStorage.setItem(BROKEN_KEY, text);
@@ -99,7 +98,8 @@ const Store = (() => {
       return set(id, { ...get(id), memo });
     },
     exportText: () => serialize(visits, { app: "landmark-visits", exportedAt: new Date().toISOString() }),
-    parse,
+    check,
+    all: () => visits,
     replaceAll: (next) => commit(next),
     reload() { visits = load(); },
     KEY,
