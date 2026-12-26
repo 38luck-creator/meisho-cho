@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>にほん名所帖</title>
+<meta name="claude:search" content="都道府県ごとの名所を一覧にし、訪れた日、メモ、写真を見返すページ。記録は別のスマホ用アプリでつけ、書き出したファイルを読み込んで見る。日本地図の形に並んだマスが、訪問した割合で緑から朱色に変わる。旅行記録、制覇マップ、スタンプ帳を眺めるような使い方をする。">
+<link rel="stylesheet" href="style.css">
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f3f6f4, #10201d); --surface: light-dark(#ffffff, #1a2e2a);
+  --text: light-dark(#18302c, #e6efec); --muted: light-dark(#5a6f6a, #9db3ad); --line: light-dark(#d3ddd9, #304843);
+  --accent: light-dark(#c8371f, #e8634b); --on-accent: light-dark(#ffffff, #240702);
+  --l0: light-dark(#e0e8e5, #233934); --l0-text: light-dark(#4d625d, #a5bab4);
+  --l1: light-dark(#b4d8cd, #2f5c51); --l1-text: light-dark(#123a32, #e6efec);
+  --l2: light-dark(#62a998, #46907f); --l2-text: light-dark(#06231d, #04140f);
+  --l3: light-dark(#1f6f60, #86d3c0); --l3-text: light-dark(#ffffff, #04211a);
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+.tabs a { max-width: 280px; }
+.photo-grid img { background: var(--l0); }
+.later-date { border-color: var(--line); }
+.later-date b { color: var(--muted); font-weight: 400; }
+.memo { white-space: pre-wrap; overflow-wrap: anywhere; }
+.as-of { margin-top: 8px; color: var(--muted); font-size: 14px; }
+@media (min-width: 720px) {
+  body, .sheet { max-width: 760px; }
+  .map { grid-template-rows: repeat(14, 54px); gap: 4px; }
+  .tile-name { font-size: 15px; }
+  .tile-count { font-size: 13px; }
+  .stats p, .legend { font-size: 15px; }
+  .stats strong { font-size: 60px; }
+  .place-name { font-size: 18px; }
+  .place-desc, .place-date, .place-photos, .stamp-note { font-size: 15px; }
+}
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <h1>にほん名所帖</h1>
+    <button type="button" class="text-btn" id="open-settings">設定</button>
+  </header>
+
+  <main id="view"></main>
+
+  <nav class="tabs" aria-label="画面の切り替え">
+    <a href="#map" data-tab="map">地図</a>
+    <a href="#list" data-tab="list">一覧</a>
+  </nav>
+
+  <dialog id="sheet" class="sheet" aria-labelledby="sheet-title"></dialog>
+  <dialog id="viewer" class="viewer" aria-label="写真"></dialog>
+  <dialog id="confirm" class="confirm" aria-labelledby="confirm-text"></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <script src="data.js"></script>
+  <script src="store.js"></script>
+  <script src="photos.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
