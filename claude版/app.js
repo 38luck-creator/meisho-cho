@@ -2,6 +2,8 @@
   画面の表示（claude.ai版：見る専用）
   記録はスマホ版でつけ、書き出したファイルをここで読み込んで見る。
 */
+const GAME_START = "まだ現地での記録がありません。スマホ版で、名所に着いたときに「行った」か「チェックイン」を押すと、点と称号がたまり始めます。";
+
 const PREFS = PREFECTURES.map((p) => ({
   code: p.code,
   name: p.name,
@@ -76,6 +78,7 @@ function renderMap() {
   const visitedPrefs = PREFS.filter((p) => progress(p).done > 0).length;
   const visitedPlaces = PLACES.filter((p) => Store.isVisited(p.id)).length;
   const onsitePlaces = PLACES.filter((p) => Store.isOnsite(p.id)).length;
+  const { level: rank } = gameNow();
 
   const tiles = PREFS.map((pref) => {
     const { done, total, level } = progress(pref);
@@ -95,11 +98,12 @@ function renderMap() {
         h("p", {}, "行った都道府県", h("strong", {}, String(visitedPrefs), h("small", {}, `/${PREFS.length}`))),
         h("p", {}, "行った場所", h("strong", {}, String(visitedPlaces), h("small", {}, `/${PLACES.length}`))),
         h("p", {}, `うち現地で記録 ${onsitePlaces}か所`),
-        Store.exportedAt() && h("p", {}, `${showTime(Store.exportedAt())} 時点`)),
+        h("a", { class: "rank", href: "#game" }, `Lv.${rank.no} ${rank.name}`)),
       tiles,
       h("ul", { class: "legend", "aria-label": "色の見方" },
         [["0", "まだ"], ["1", "3分の1まで"], ["2", "3分の2まで"], ["3", "あと少し"], ["4", "すべて訪問"]].map(([level, label]) =>
           h("li", {}, h("i", { class: `level-${level}` }), label)))),
+    Store.exportedAt() && h("p", { class: "stamp-note" }, `記録は ${showTime(Store.exportedAt())} 時点のものです`),
   ];
 }
 
@@ -150,6 +154,65 @@ function renderList() {
         ? `${pref.name}で行った場所はまだありません。`
         : `${pref.name}のランドマークはすべて訪問ずみです。`),
     h("p", { class: "stamp-note" }, "赤い「済」は現地で記録した場所、薄い「済」はあとから記録した場所です。記録をつけたり直したりするのは、スマホ版で行います。"),
+  ];
+}
+
+/* ---------- 称号 ---------- */
+
+const gameNow = () => Game.evaluate(PREFS, (id) => Store.get(id).onsite);
+
+function gauge(have, need) {
+  const fill = h("span", { class: "bar-fill level-4" });
+  fill.style.width = `${Math.min(1, have / need) * 100}%`;
+  return h("span", { class: "bar" }, fill);
+}
+
+function badgeRow({ label, unit, have, steps }) {
+  const done = steps.filter((s) => s.done);
+  const next = steps[done.length];
+  return h("li", { class: "badge" },
+    h("span", { class: "badge-label" }, label),
+    h("span", { class: done.length ? "badge-name" : "badge-name none" }, done.length ? done[done.length - 1].name : "まだ"),
+    h("span", { class: "badge-next" }, next ? `次は「${next.name}」 ${have}/${next.need}${unit}` : "すべて達成しました"),
+    h("span", { class: "dots", "aria-hidden": "true" }, steps.map((s) => h("i", { class: s.done ? "on" : "" }))));
+}
+
+function renderGame() {
+  const game = gameNow();
+  const { points, level, next, ladders, prefs } = game;
+  const near = Game.nearest(game, 3);
+  const count = (list) => {
+    const steps = list.flatMap((l) => l.steps);
+    return `${steps.filter((s) => s.done).length}/${steps.length}`;
+  };
+  return [
+    points === 0 && h("p", { class: "notice" }, GAME_START),
+    h("section", { class: "level" },
+      h("p", { class: "level-no" }, `Lv.${level.no}`),
+      h("h2", {}, level.name),
+      next && gauge(points - level.from, next.from - level.from),
+      h("p", { class: "level-next" }, next
+        ? `${points}点　次の「${next.name}」まで あと${next.from - points}点`
+        : `${points}点　すべてのレベルに到達しました`)),
+    near.length > 0 && h("section", {},
+      h("h2", { class: "game-title" }, "もう少しで取れる称号"),
+      h("ul", {}, near.map((n) => h("li", { class: "near-badge" },
+        h("strong", {}, n.name), h("span", { class: "badge-next" }, n.how), gauge(n.have, n.need), h("span", { class: "near-count" }, `${n.have}/${n.need}`))))),
+    h("section", {},
+      h("h2", { class: "game-title" }, "称号バッジ", h("small", {}, count(ladders))),
+      [...new Set(ladders.map((l) => l.group))].map((group) => {
+        const list = ladders.filter((l) => l.group === group);
+        return [h("h3", { class: "game-group" }, group, h("small", {}, count(list))), h("ul", {}, list.map(badgeRow))];
+      }).flat()),
+    h("section", {},
+      h("h2", { class: "game-title" }, "県ごとの称号", h("small", {}, `${prefs.filter((p) => p.step).length}/${prefs.length}`)),
+      h("ul", { class: "pref-legend" }, ["まだ", "1か所 旅人", "3か所 通", "半分 案内人", "全部 マスター"].map((label, i) =>
+        h("li", {}, h("i", { class: `level-${i}` }), label))),
+      h("div", { class: "pref-grid" }, prefs.map((p) => h("a", {
+        class: `tile level-${p.step}`, href: `#list-${p.code}`,
+        "aria-label": `${p.name} ${p.total}か所のうち現地で${p.have}か所 ${Game.prefTitle(p)}`,
+      }, h("span", { class: "tile-name" }, p.shortName), h("span", { class: "tile-count" }, `${p.have}/${p.total}`))))),
+    h("p", { class: "stamp-note" }, "点は、現地で記録したときに入ります。初めての場所は10点、その県で初めてならさらに10点、同じ場所を別の日に訪ねると2点です。「あとから記録」は、件数や地図の色には入りますが、点と称号には入りません。"),
   ];
 }
 
@@ -293,7 +356,7 @@ const EMPTY_NOTICE = "まだ記録がありません。スマホ版の「設定�
 
 function render() {
   const focusKey = document.activeElement && document.activeElement.dataset.focus;
-  const content = { map: renderMap, list: renderList }[state.tab]();
+  const content = { map: renderMap, list: renderList, game: renderGame }[state.tab]();
   const notice = NOTICES[Store.state()] || (Store.isEmpty() && EMPTY_NOTICE);
   if (notice) content.unshift(h("p", { class: "notice", role: "status" }, notice));
   view.replaceChildren(...content.filter(Boolean));
@@ -310,7 +373,7 @@ function render() {
 
 function route() {
   const [tab, code] = location.hash.slice(1).split("-");
-  state.tab = ["map", "list"].includes(tab) ? tab : "map";
+  state.tab = ["map", "list", "game"].includes(tab) ? tab : "map";
   if (code && PREFS.some((p) => p.code === code)) state.pref = code;
   render();
   scrollTo(0, 0);

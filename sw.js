@@ -9,7 +9,7 @@
   ファイルを増やしたときは、FILES に足す。
 */
 const CACHE = "landmark-app-v2";
-const FILES = ["./", "index.html", "style.css", "data.js", "store.js", "photos.js", "app.js", "manifest.webmanifest",
+const FILES = ["./", "index.html", "style.css", "data.js", "game.js", "store.js", "photos.js", "app.js", "manifest.webmanifest",
   "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png"];
 const TIMEOUT = 3000;
 

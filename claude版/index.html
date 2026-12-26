@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>にほん名所帖</title>
-<meta name="claude:search" content="都道府県ごとの名所を一覧にし、訪れた日、メモ、写真を見返すページ。記録は別のスマホ用アプリでつけ、書き出したファイルを読み込んで見る。日本地図の形に並んだマスが、訪問した割合で緑から朱色に変わる。旅行記録、制覇マップ、スタンプ帳を眺めるような使い方をする。">
+<meta name="claude:search" content="都道府県ごとの名所を一覧にし、訪れた日、メモ、写真を見返すページ。記録は別のスマホ用アプリでつけ、書き出したファイルを読み込んで見る。日本地図の形に並んだマスが、訪問した割合で緑から朱色に変わる。現地で記録した数に応じた旅人レベルと称号バッジも見られる。旅行記録、制覇マップ、スタンプ帳を眺めるような使い方をする。">
 <link rel="stylesheet" href="style.css">
 <style>
 :root {
@@ -51,6 +51,7 @@
   <nav class="tabs" aria-label="画面の切り替え">
     <a href="#map" data-tab="map">地図</a>
     <a href="#list" data-tab="list">一覧</a>
+    <a href="#game" data-tab="game">称号</a>
   </nav>
 
   <dialog id="sheet" class="sheet" aria-labelledby="sheet-title"></dialog>
@@ -59,6 +60,7 @@
   <div id="toast" class="toast" role="status" hidden></div>
 
   <script src="data.js"></script>
+  <script src="game.js"></script>
   <script src="store.js"></script>
   <script src="photos.js"></script>
   <script src="app.js"></script>

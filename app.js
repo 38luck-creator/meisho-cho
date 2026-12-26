@@ -3,6 +3,7 @@ const DEFAULT_RADIUS = 200;      // 現地で記録できる範囲の標準（m�
 const ACCURACY_MAX = 100;        // GPSの誤差として範囲に足してよい上限（m）
 const NEAR_LIMIT = 30;           // 「近く」に出す件数
 const POSITION_MAX_AGE = 5 * 60 * 1000; // 現在地を使い続けてよい時間
+const GAME_START = "まだ現地での記録がありません。名所に着いたら、「一覧」の「行った」か「近く」の「チェックイン」を押してください。点と称号がたまり始めます。";
 
 const PREFS = PREFECTURES.map((p) => ({
   code: p.code,
@@ -105,6 +106,7 @@ function renderMap() {
   const visitedPrefs = PREFS.filter((p) => progress(p).done > 0).length;
   const visitedPlaces = PLACES.filter((p) => Store.isVisited(p.id)).length;
   const onsitePlaces = PLACES.filter((p) => Store.isOnsite(p.id)).length;
+  const { level: rank } = gameNow();
   const standalone = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
 
   const tiles = PREFS.map((pref) => {
@@ -127,7 +129,8 @@ function renderMap() {
       h("div", { class: "stats" },
         h("p", {}, "行った都道府県", h("strong", {}, String(visitedPrefs), h("small", {}, `/${PREFS.length}`))),
         h("p", {}, "行った場所", h("strong", {}, String(visitedPlaces), h("small", {}, `/${PLACES.length}`))),
-        h("p", {}, `うち現地で記録 ${onsitePlaces}か所`)),
+        h("p", {}, `うち現地で記録 ${onsitePlaces}か所`),
+        h("a", { class: "rank", href: "#game" }, `Lv.${rank.no} ${rank.name}`)),
       tiles,
       h("ul", { class: "legend", "aria-label": "色の見方" },
         [["0", "まだ"], ["1", "3分の1まで"], ["2", "3分の2まで"], ["3", "あと少し"], ["4", "すべて訪問"]].map(([level, label]) =>
@@ -179,10 +182,27 @@ function redraw(id) {
   if (album && album.id === id) renderPlace(id);
 }
 
-function recordOnsite(id) {
+// 新しく得たレベルと称号を見せる。閉じるまで待つ
+function showAward(list) {
+  const box = $("award");
+  return new Promise((resolve) => {
+    box.replaceChildren(
+      h("div", { class: "seal", "aria-hidden": "true" }, "祝"),
+      h("h2", { id: "award-title" }, "新しい称号です"),
+      h("ul", {}, list.map(({ name, how }) => h("li", {}, h("strong", {}, name), h("span", {}, how)))),
+      h("button", { type: "button", class: "btn primary wide", onclick: () => box.close() }, "閉じる"));
+    box.addEventListener("close", () => resolve(), { once: true });
+    box.showModal();
+  });
+}
+
+async function recordOnsite(id) {
   const before = Store.get(id);
+  const gameBefore = gameNow();
   if (!save(Store.addDate(id, today(), true))) return; // 「あとから記録」ずみの日なら、現地の記録に格上げする
   redraw(id);
+  const list = Game.gained(gameBefore, gameNow());
+  if (list.length) await showAward(list); // 「元に戻す」が隠れないよう、閉じてからお知らせを出す
   toast(`${PLACE_BY_ID.get(id).name}を現地で記録しました`, () => {
     if (!save(Store.put(id, before))) return;
     redraw(id);
@@ -306,6 +326,65 @@ function renderNear() {
         d <= rangeOf(place, here) && (Store.get(place.id).onsite.includes(today())
           ? h("span", { class: "near-done" }, "今日記録ずみ")
           : h("button", { type: "button", class: "btn primary", "data-focus": `checkin-${place.id}`, onclick: () => checkIn(place.id) }, "チェックイン"))))))];
+}
+
+/* ---------- 称号 ---------- */
+
+const gameNow = () => Game.evaluate(PREFS, (id) => Store.get(id).onsite);
+
+function gauge(have, need) {
+  const fill = h("span", { class: "bar-fill level-4" });
+  fill.style.width = `${Math.min(1, have / need) * 100}%`;
+  return h("span", { class: "bar" }, fill);
+}
+
+function badgeRow({ label, unit, have, steps }) {
+  const done = steps.filter((s) => s.done);
+  const next = steps[done.length];
+  return h("li", { class: "badge" },
+    h("span", { class: "badge-label" }, label),
+    h("span", { class: done.length ? "badge-name" : "badge-name none" }, done.length ? done[done.length - 1].name : "まだ"),
+    h("span", { class: "badge-next" }, next ? `次は「${next.name}」 ${have}/${next.need}${unit}` : "すべて達成しました"),
+    h("span", { class: "dots", "aria-hidden": "true" }, steps.map((s) => h("i", { class: s.done ? "on" : "" }))));
+}
+
+function renderGame() {
+  const game = gameNow();
+  const { points, level, next, ladders, prefs } = game;
+  const near = Game.nearest(game, 3);
+  const count = (list) => {
+    const steps = list.flatMap((l) => l.steps);
+    return `${steps.filter((s) => s.done).length}/${steps.length}`;
+  };
+  return [
+    points === 0 && h("p", { class: "notice" }, GAME_START),
+    h("section", { class: "level" },
+      h("p", { class: "level-no" }, `Lv.${level.no}`),
+      h("h2", {}, level.name),
+      next && gauge(points - level.from, next.from - level.from),
+      h("p", { class: "level-next" }, next
+        ? `${points}点　次の「${next.name}」まで あと${next.from - points}点`
+        : `${points}点　すべてのレベルに到達しました`)),
+    near.length > 0 && h("section", {},
+      h("h2", { class: "game-title" }, "もう少しで取れる称号"),
+      h("ul", {}, near.map((n) => h("li", { class: "near-badge" },
+        h("strong", {}, n.name), h("span", { class: "badge-next" }, n.how), gauge(n.have, n.need), h("span", { class: "near-count" }, `${n.have}/${n.need}`))))),
+    h("section", {},
+      h("h2", { class: "game-title" }, "称号バッジ", h("small", {}, count(ladders))),
+      [...new Set(ladders.map((l) => l.group))].map((group) => {
+        const list = ladders.filter((l) => l.group === group);
+        return [h("h3", { class: "game-group" }, group, h("small", {}, count(list))), h("ul", {}, list.map(badgeRow))];
+      }).flat()),
+    h("section", {},
+      h("h2", { class: "game-title" }, "県ごとの称号", h("small", {}, `${prefs.filter((p) => p.step).length}/${prefs.length}`)),
+      h("ul", { class: "pref-legend" }, ["まだ", "1か所 旅人", "3か所 通", "半分 案内人", "全部 マスター"].map((label, i) =>
+        h("li", {}, h("i", { class: `level-${i}` }), label))),
+      h("div", { class: "pref-grid" }, prefs.map((p) => h("a", {
+        class: `tile level-${p.step}`, href: `#list/${p.code}`,
+        "aria-label": `${p.name} ${p.total}か所のうち現地で${p.have}か所 ${Game.prefTitle(p)}`,
+      }, h("span", { class: "tile-name" }, p.shortName), h("span", { class: "tile-count" }, `${p.have}/${p.total}`))))),
+    h("p", { class: "stamp-note" }, "点は、現地で記録したときに入ります。初めての場所は10点、その県で初めてならさらに10点、同じ場所を別の日に訪ねると2点です。「あとから記録」は、件数や地図の色には入りますが、点と称号には入りません。"),
+  ];
 }
 
 /* ---------- 場所の詳細 ---------- */
@@ -668,7 +747,7 @@ function openSettings() {
 
 function render() {
   const focusKey = document.activeElement && document.activeElement.dataset.focus;
-  const content = { map: renderMap, list: renderList, near: renderNear }[state.tab]();
+  const content = { map: renderMap, list: renderList, near: renderNear, game: renderGame }[state.tab]();
   view.replaceChildren(...content.filter(Boolean));
   view.dataset.tab = state.tab;
   for (const link of document.querySelectorAll(".tabs a")) {
@@ -683,7 +762,7 @@ function render() {
 
 function route() {
   const [tab, code] = location.hash.slice(1).split("/");
-  state.tab = ["map", "list", "near"].includes(tab) ? tab : "map";
+  state.tab = ["map", "list", "near", "game"].includes(tab) ? tab : "map";
   if (code && PREFS.some((p) => p.code === code)) state.pref = code;
   render();
   scrollTo(0, 0);
@@ -692,6 +771,7 @@ function route() {
 sheet.addEventListener("click", (e) => { if (e.target === sheet) sheet.close(); });
 sheet.addEventListener("close", () => { closePhotos(); document.body.append(toastBox); render(); });
 viewer.addEventListener("click", (e) => { if (e.target === viewer) viewer.close(); });
+$("award").addEventListener("click", (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
 $("open-settings").addEventListener("click", openSettings);
 addEventListener("hashchange", route);
 addEventListener("storage", (e) => { if (e.key === Store.KEY) { Store.reload(); render(); } });
