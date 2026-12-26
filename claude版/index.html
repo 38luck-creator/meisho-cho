@@ -21,8 +21,11 @@
 :root[data-theme="dark"] { color-scheme: dark; }
 .tabs a { max-width: 280px; }
 .photo-grid img { background: var(--l0); }
-.later-date { border-color: var(--line); }
-.later-date b { color: var(--muted); font-weight: 400; }
+.visit-date { display: flex; align-items: center; justify-content: space-between; font-weight: 700; }
+.visit-date b { font-size: 13px; color: var(--accent); }
+.visit-date.later-date b { color: var(--muted); font-weight: 400; }
+.visit-date + .photo-grid, .visit-date + .memo { margin-top: 8px; }
+.visit .photo-grid:last-child { margin-bottom: 0; }
 .memo { white-space: pre-wrap; overflow-wrap: anywhere; }
 .as-of { margin-top: 8px; color: var(--muted); font-size: 14px; }
 @media (min-width: 720px) {

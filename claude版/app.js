@@ -166,8 +166,12 @@ function openPlace(id) {
 
 function renderPlace() {
   const place = PLACE_BY_ID.get(openId);
-  const { dates, onsite, memo } = Store.get(openId);
+  const { dates, onsite, memos, memo } = Store.get(openId);
   const photos = Photos.list(openId);
+  const photoGrid = (list) => list.length > 0 && h("ul", { class: "photo-grid" }, list.map((photo, i) => h("li", {},
+    h("button", { type: "button", "aria-label": `${i + 1}枚目の写真を大きく見る`, onclick: () => openPhoto(place, photo) },
+      h("img", { src: Photos.url(photo), alt: "" })))));
+  const memoText = (text) => text && h("p", { class: "memo" }, text);
   const parts = [
     h("div", { class: "sheet-head" },
       h("div", {}, h("p", { class: "sheet-pref" }, place.prefName), h("h2", { id: "sheet-title" }, place.name)),
@@ -179,19 +183,19 @@ function renderPlace() {
     }, "Googleマップで開く"),
     h("h3", {}, "訪問した日"),
     dates.length
-      ? h("ul", { class: "dates" }, dates.map((date) => h("li", {}, onsite.includes(date)
-        ? h("span", { class: "onsite-date" }, showDate(date), h("b", {}, "現地で記録"))
-        : h("span", { class: "onsite-date later-date" }, showDate(date), h("b", {}, "あとから記録")))))
+      ? h("ul", { class: "visits" }, [...dates].reverse().map((date) => h("li", { class: "visit" },
+        h("p", { class: onsite.includes(date) ? "visit-date" : "visit-date later-date" },
+          showDate(date), h("b", {}, onsite.includes(date) ? "現地で記録" : "あとから記録")),
+        photoGrid(photos.filter((p) => p.date === date)),
+        memoText(memos[date]))))
       : h("p", { class: "empty-line" }, "まだ記録がありません。"),
   ];
-  if (photos.length) {
-    parts.push(h("h3", {}, "写真"), h("ul", { class: "photo-grid" }, photos.map((photo, i) => h("li", {},
-      h("button", { type: "button", "aria-label": `${i + 1}枚目の写真を大きく見る`, onclick: () => openPhoto(place, photo) },
-        h("img", { src: Photos.url(photo), alt: "" }))))));
-  } else if (Photos.state() === "off") {
-    parts.push(h("h3", {}, "写真"), h("p", { class: "empty-line" }, "写真の保存先につながっていません。"));
+  // 日付のない写真と、訪問の記録がない日付の写真は、場所全体のものとして出す
+  const rest = photos.filter((p) => !dates.includes(p.date));
+  if (rest.length || memo) {
+    parts.push(...[h("h3", {}, "場所全体の写真とメモ"), photoGrid(rest), memoText(memo)].filter(Boolean));
   }
-  if (memo) parts.push(h("h3", {}, "メモ"), h("p", { class: "memo" }, memo));
+  if (Photos.state() === "off") parts.push(h("p", { class: "empty-line" }, "写真の保存先につながっていません。"));
   if (sheet.contains(toastBox)) parts.push(toastBox);
   sheet.replaceChildren(...parts);
 }
@@ -214,7 +218,7 @@ async function importRecords(file) {
   try {
     const data = JSON.parse(await file.text());
     next = Store.check(data);
-    if (data.photos !== undefined) photos = Photos.decode(data.photos);
+    if (data.photos !== undefined) photos = Photos.decode(data.photos, (place) => Store.onlyDate(next.visits, place));
   } catch (e) {
     toast("このファイルは読み込めません。今の記録はそのままです。");
     return;
@@ -240,6 +244,7 @@ async function importRecords(file) {
   try {
     // 足すほうを先に、消すほうを後にして、途中で止まっても写真が先に消えないようにする
     if (photos) await Photos.addMissing(photos, (n, total) => toast(`写真を保存しています（${n}/${total}）。終わるまで閉じないでください…`));
+    if (photos) await Photos.updateDates(photos);
     await Store.replaceAll(next);
     if (photos) await Photos.removeOthers(photos);
   } catch (e) {

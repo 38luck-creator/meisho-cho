@@ -3,10 +3,13 @@
 
   記録はスマホ版でつける。ここには、スマホ版で書き出したファイルの内容だけが入る。
   claude.ai の中の自分専用の場所に、1か所を1件として保存する。
-    data/users/<自分の番号>/13-01 → { dates: ["2026-12-19"], onsite: ["2026-12-19"], memo: "" }
+    data/users/<自分の番号>/13-01 →
+      { dates: ["2026-12-19"], onsite: ["2026-12-19"], memos: { "2026-12-19": "その日のメモ" }, memo: "場所全体のメモ" }
     data/users/<自分の番号>/about → { exportedAt: "2026-12-26T06:00:00.000Z" }
   dates が1つ以上あれば「行った」とみなす。
   onsite は、dates のうち現在地を確かめて記録した日。ないものは「あとから記録」。
+
+  前の形（version 1）のファイルは、メモが場所ごとに1つ。訪問が1日だけなら、その日のメモとして読み込む。
 */
 const Cloud = (async () => {
   if (!window.claude || !window.claude.use) return null;
@@ -27,8 +30,9 @@ async function retry(send) {
 }
 
 const Store = (() => {
-  const VERSION = 1;
+  const VERSION = 2;
   const MEMO_MAX = 1000;
+  const PLACE_MEMO_MAX = 10000; // 場所全体のメモ
   const ABOUT = "about";
   let visits = {};
   let exportedAt = null;    // 今の記録を、スマホ版で書き出した日時
@@ -46,22 +50,39 @@ const Store = (() => {
   const toTime = (value) => (typeof value === "string" && !Number.isNaN(Date.parse(value)) ? new Date(value) : null);
 
   // 重なりをなくして並べ直す。日付もメモもなければ null
-  function tidy({ dates, onsite = [], memo = "" }) {
+  function tidy({ dates, onsite = [], memos = {}, memo = "" }) {
     if (!dates.length && !memo) return null;
     const sorted = [...new Set(dates)].sort();
-    return { dates: sorted, onsite: sorted.filter((d) => onsite.includes(d)), memo: memo.slice(0, MEMO_MAX) };
+    return {
+      dates: sorted,
+      onsite: sorted.filter((d) => onsite.includes(d)),
+      memos: Object.fromEntries(sorted.filter((d) => memos[d]).map((d) => [d, memos[d].slice(0, MEMO_MAX)])),
+      memo: memo.slice(0, PLACE_MEMO_MAX),
+    };
+  }
+
+  // 訪問が1日だけなら、その日。そうでなければ null
+  function onlyDate(target, id) {
+    const dates = target[id] ? target[id].dates : [];
+    return dates.length === 1 ? dates[0] : null;
   }
 
   function checkOne(id, v) {
     if (!/^\d{2}-\d{2,}$/.test(id) || !v || !Array.isArray(v.dates) || !v.dates.every(isDate)) throw new Error("visit");
     if (v.memo !== undefined && typeof v.memo !== "string") throw new Error("memo");
     if (v.onsite !== undefined && !Array.isArray(v.onsite)) throw new Error("onsite");
-    return tidy(v);
+    if (v.memos !== undefined && (!v.memos || typeof v.memos !== "object" || !Object.values(v.memos).every((m) => typeof m === "string"))) throw new Error("memos");
+    const record = tidy(v);
+    // memos がないのは前の形
+    if (record && v.memos === undefined && record.dates.length === 1 && record.memo) {
+      return { ...record, memos: { [record.dates[0]]: record.memo.slice(0, MEMO_MAX) }, memo: "" };
+    }
+    return record;
   }
 
   // 書き出したファイルを確かめる。形式がおかしければ例外を投げる
   function check(data) {
-    if (!data || data.version !== VERSION) throw new Error("version");
+    if (!data || ![1, VERSION].includes(data.version)) throw new Error("version");
     if (!data.visits || typeof data.visits !== "object" || Array.isArray(data.visits)) throw new Error("visits");
     const result = {};
     for (const [id, v] of Object.entries(data.visits)) {
@@ -106,12 +127,16 @@ const Store = (() => {
 
   function get(id) {
     const v = visits[id];
-    return v ? { dates: [...v.dates], onsite: [...v.onsite], memo: v.memo } : { dates: [], onsite: [], memo: "" };
+    return v
+      ? { dates: [...v.dates], onsite: [...v.onsite], memos: { ...v.memos }, memo: v.memo }
+      : { dates: [], onsite: [], memos: {}, memo: "" };
   }
 
   return {
     start,
     state: () => state,
+    isDate,
+    onlyDate,
     check,
     get,
     exportedAt: () => exportedAt,

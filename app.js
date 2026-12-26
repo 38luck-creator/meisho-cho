@@ -180,12 +180,11 @@ function redraw(id) {
 }
 
 function recordOnsite(id) {
-  const date = today();
-  const had = Store.get(id).dates.includes(date); // 「あとから記録」ずみの日なら、現地の記録に格上げする
-  if (!save(Store.addDate(id, date, true))) return;
+  const before = Store.get(id);
+  if (!save(Store.addDate(id, today(), true))) return; // 「あとから記録」ずみの日なら、現地の記録に格上げする
   redraw(id);
   toast(`${PLACE_BY_ID.get(id).name}を現地で記録しました`, () => {
-    if (!save(Store.removeDate(id, date) && (!had || Store.addDate(id, date)))) return;
+    if (!save(Store.put(id, before))) return;
     redraw(id);
     toast("取り消しました");
   });
@@ -320,22 +319,80 @@ function openPlace(id) {
 
 function renderPlace(id) {
   const place = PLACE_BY_ID.get(id);
-  const { dates, onsite, memo } = Store.get(id);
-  const refresh = (ok, message, undo) => { 
+  const { dates, onsite, memos, memo } = Store.get(id);
+  const wasOpen = album && album.id === id && album.whole && album.whole.open;
+  openAlbum(id);
+  const refresh = (ok, message, undo) => {
     if (!save(ok)) return;
-    renderPlace(id);
+    redraw(id);
     if (message) toast(message, undo); // 描き直したあとに出す
   };
-  const remove = (date) => refresh(Store.removeDate(id, date), `${showDate(date)}の記録を消しました`,
-    () => refresh(Store.addDate(id, date, onsite.includes(date))));
+  const remove = (date) => {
+    const before = Store.get(id);
+    const left = [before.memos[date] && "メモ", photosOf(album, date).length > 0 && "写真"].filter(Boolean).join("と");
+    refresh(Store.removeDate(id, date),
+      `${showDate(date)}の記録を消しました。${left ? `${left}は「場所全体」に残しました。` : ""}`,
+      () => refresh(Store.put(id, before)));
+  };
   const checkDate = (value) => {
     if (!Store.isDate(value)) return "日付を選んでください";
     if (value > today()) return "今日までの日付を選んでください";
     if (Store.get(id).dates.includes(value)) return "その日はもう記録しています";
     return "";
   };
+  const changeDate = async (date, input) => {
+    const value = input.value;
+    if (value === date) return;
+    const problem = checkDate(value);
+    if (problem) { input.value = date; toast(problem); return; }
+    input.disabled = true;
+    const target = album;
+    let ids = [];
+    try {
+      ids = (await Photos.list(id)).filter((p) => p.date === date).map((p) => p.id);
+    } catch (e) { /* 写真を使えないブラウザ */ }
+    try {
+      if (ids.length) await Photos.setDate(ids, value); // その日の写真も、新しい日付へ移す
+    } catch (e) {
+      input.disabled = false;
+      input.value = date;
+      toast("日付を直せませんでした。スマホの空き容量を確認してください。");
+      return;
+    }
+    const ok = Store.changeDate(id, date, value);
+    if (!ok && ids.length) await Photos.setDate(ids, date).catch(() => {});
+    await loadPhotos(target);
+    if (!ok) redraw(id);
+    refresh(ok, "日付を直しました");
+  };
+  const memoField = (date, value) => h("textarea", {
+    rows: 3, maxlength: Store.MEMO_MAX, value,
+    "aria-label": date ? `${showDate(date)}のメモ` : "場所全体のメモ",
+    placeholder: date ? "この日の思い出（自動で保存されます）" : "行く前のメモなど（自動で保存されます）",
+    oninput: (e) => {
+      toastBox.hidden = true; // 書いたあとに「元に戻す」で消えないようにする
+      if (!Store.setMemo(id, date, e.target.value)) save(false);
+    },
+  });
+  const moveMemo = (date) => {
+    const before = Store.get(id);
+    const joined = Store.joinedMemo(id, date);
+    if (joined === null) {
+      redraw(id);
+      toast(`1つのメモは${Store.MEMO_MAX}文字までなので、移せません。`);
+      return;
+    }
+    refresh(Store.moveMemo(id, date, joined), `メモを${showDate(date)}に移しました`, () => refresh(Store.put(id, before)));
+  };
   const newDate = h("input", { type: "date", max: today(), value: today(), "aria-label": "訪問日" });
-
+  const newestFirst = [...dates].reverse();
+  album.whole = h("details", { class: "whole", open: wasOpen || !dates.length || Boolean(memo) },
+    h("summary", {}, "場所全体の写真とメモ"),
+    photoBox(""),
+    memoField("", memo),
+    memo && dates.length > 0 && h("select", { class: "move", "aria-label": "場所全体のメモを移す日", onchange: (e) => moveMemo(e.target.value) },
+      h("option", { value: "" }, "このメモを、訪問した日に移す…"),
+      newestFirst.map((date) => h("option", { value: date }, showDate(date)))));
   sheet.replaceChildren(
     h("div", { class: "sheet-head" },
       h("div", {}, h("p", { class: "sheet-pref" }, place.prefName), h("h2", { id: "sheet-title" }, place.name)),
@@ -346,19 +403,6 @@ function renderPlace(id) {
       href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${place.name} ${place.prefName}`)}`,
     }, "Googleマップで開く"),
     h("h3", {}, "訪問した日"),
-    dates.length
-      ? h("ul", { class: "dates" }, dates.map((date) => h("li", {}, onsite.includes(date)
-        ? h("span", { class: "onsite-date" }, showDate(date), h("b", {}, "現地で記録"))
-        : h("input", { type: "date", value: date, max: today(), "aria-label": `${showDate(date)}の日付を直す`,
-          onchange: (e) => {
-            const value = e.target.value;
-            if (value === date) return;
-            const problem = checkDate(value);
-            if (problem) { e.target.value = date; toast(problem); return; }
-            refresh(Store.changeDate(id, date, value), "日付を直しました");
-          } }),
-        h("button", { type: "button", class: "text-btn", "aria-label": `${showDate(date)}の記録を消す`, onclick: () => remove(date) }, "消す"))))
-      : h("p", { class: "empty-line" }, "まだ記録がありません。"),
     onsite.includes(today())
       ? h("p", { class: "empty-line" }, "今日は現地で記録ずみです。")
       : h("button", { type: "button", class: "btn primary wide here", disabled: Boolean(state.checking), onclick: () => visitHere(id) },
@@ -369,11 +413,18 @@ function renderPlace(id) {
         if (problem) { toast(problem); return; }
         refresh(Store.addDate(id, newDate.value), `${showDate(newDate.value)}の訪問をあとから記録しました`);
       } }, "あとから記録")),
-    h("h3", {}, "写真"),
-    photoSection(id),
-    h("h3", {}, h("label", { for: "memo" }, "メモ")),
-    h("textarea", { id: "memo", rows: 4, maxlength: Store.MEMO_MAX, placeholder: "思い出をひとこと（自動で保存されます）", value: memo,
-      oninput: (e) => { if (!Store.setMemo(id, e.target.value)) save(false); } }));
+    dates.length
+      ? h("ul", { class: "visits" }, newestFirst.map((date) => h("li", { class: "visit" },
+        h("div", { class: "visit-head" }, onsite.includes(date)
+          ? h("span", { class: "onsite-date" }, showDate(date), h("b", {}, "現地で記録"))
+          : h("input", { type: "date", value: date, max: today(), "aria-label": `${showDate(date)}の日付を直す`,
+            onchange: (e) => changeDate(date, e.target) }),
+        h("button", { type: "button", class: "text-btn", "aria-label": `${showDate(date)}の記録を消す`, onclick: () => remove(date) }, "消す")),
+        photoBox(date),
+        memoField(date, memos[date] || ""))))
+      : h("p", { class: "empty-line" }, "まだ記録がありません。"),
+    album.whole);
+  fillBoxes(album);
 }
 
 /* ---------- 写真 ---------- */
@@ -381,6 +432,8 @@ function renderPlace(id) {
 const PHOTO_ERROR = "写真を保存できませんでした。スマホの空き容量を確認してください。";
 
 // 開いている場所の写真。日付などを直して詳細を描き直しても、読み込み直さずに使い回す
+//   photos: 読み込むまでは null／urls: 写真の番号 → 表示用のURL
+//   boxes: 日付（場所全体は空文字）→ 写真を並べる枠／busy: 写真を追加している枠の日付
 let album = null;
 
 function closePhotos() {
@@ -388,49 +441,79 @@ function closePhotos() {
   album = null;
 }
 
-function photoSection(id) {
+function openAlbum(id) {
   if (!album || album.id !== id) {
     closePhotos();
-    album = { id, urls: [], busy: false, el: h("div", { class: "photos" }) };
+    album = { id, photos: null, failed: false, urls: new Map(), busy: null };
     loadPhotos(album);
   }
-  return album.el;
+  album.boxes = new Map();
+}
+
+function photoBox(date) {
+  const box = h("div", { class: "photos" });
+  album.boxes.set(date, box);
+  return box;
+}
+
+// その日の写真。date が空なら場所全体の写真で、訪問の記録がない日付の写真もここに入れる
+function photosOf(target, date) {
+  const { dates } = Store.get(target.id);
+  return (target.photos || []).filter((p) => (dates.includes(p.date) ? p.date : "") === date);
 }
 
 async function loadPhotos(target) {
-  const { id } = target;
   let photos;
   try {
-    photos = await Photos.list(id);
+    photos = await Photos.list(target.id);
   } catch (e) {
-    target.el.replaceChildren(h("p", { class: "empty-line" }, "このブラウザでは写真を使えません。"));
+    target.failed = true;
+    fillBoxes(target);
     return;
   }
   if (album !== target) return; // 読み込む間に、ほかの場所が開かれた
-  target.urls.forEach((url) => URL.revokeObjectURL(url));
-  target.urls = photos.map((p) => URL.createObjectURL(new Blob([p.data], { type: "image/jpeg" })));
+  const urls = new Map(photos.map((p) => [p.id, target.urls.get(p.id) ||
+    URL.createObjectURL(new Blob([p.data], { type: "image/jpeg" }))]));
+  target.urls.forEach((url, id) => { if (!urls.has(id)) URL.revokeObjectURL(url); });
+  target.urls = urls;
+  target.photos = photos;
+  fillBoxes(target);
+}
 
+function fillBoxes(target) {
+  if (target.failed) {
+    const [first] = target.boxes.values();
+    first.replaceChildren(h("p", { class: "empty-line" }, "このブラウザでは写真を使えません。"));
+    return;
+  }
+  if (!target.photos) return;
+  for (const [date, box] of target.boxes) fillBox(target, date, box);
+  if (photosOf(target, "").length) target.whole.open = true;
+}
+
+function fillBox(target, date, box) {
+  const photos = photosOf(target, date);
   const input = h("input", { type: "file", accept: "image/*", multiple: true, class: "visually-hidden", tabindex: "-1", "aria-hidden": "true",
-    onchange: (e) => addPhotos(target, [...e.target.files]) });
-  target.el.replaceChildren(
+    onchange: (e) => addPhotos(target, date, [...e.target.files]) });
+  box.replaceChildren(
     photos.length > 0 && h("ul", { class: "photo-grid" }, photos.map((photo, i) => h("li", {},
-      h("button", { type: "button", "aria-label": `${i + 1}枚目の写真を大きく見る`, onclick: () => openPhoto(target, photo, target.urls[i]) },
-        h("img", { src: target.urls[i], alt: "" }))))) || "",
+      h("button", { type: "button", "aria-label": `${i + 1}枚目の写真を大きく見る`, onclick: () => openPhoto(target, photo, target.urls.get(photo.id)) },
+        h("img", { src: target.urls.get(photo.id), alt: "" }))))) || "",
     photos.length < Photos.LIMIT
-      ? h("button", { type: "button", class: "btn wide", disabled: target.busy, onclick: () => input.click() },
-        target.busy ? "写真を追加しています…" : "写真を追加")
-      : h("p", { class: "empty-line" }, `1か所に付けられる写真は${Photos.LIMIT}枚までです。`),
+      ? h("button", { type: "button", class: "btn wide", "aria-label": `${date ? showDate(date) : "場所全体"}の写真を追加`, disabled: target.busy !== null, onclick: () => input.click() },
+        target.busy === date ? "写真を追加しています…" : "写真を追加")
+      : h("p", { class: "empty-line" }, `${date ? "1回の訪問" : "場所全体"}に付けられる写真は${Photos.LIMIT}枚までです。`),
     input);
 }
 
-async function addPhotos(target, files) {
-  if (!files.length || target.busy) return;
-  const room = Photos.LIMIT - Photos.count(target.id);
+async function addPhotos(target, date, files) {
+  if (!files.length || target.busy !== null) return;
+  const room = Photos.LIMIT - photosOf(target, date).length;
   let added = 0;
   let unreadable = 0;
   let full = false;
-  target.busy = true;
-  await loadPhotos(target);
+  target.busy = date;
+  fillBoxes(target);
   for (const file of files.slice(0, room)) {
     let data;
     try {
@@ -440,25 +523,27 @@ async function addPhotos(target, files) {
       continue;
     }
     try {
-      await Photos.add(target.id, data);
+      await Photos.add(target.id, date || null, data);
       added += 1;
     } catch (e) {
       full = true;
       break;
     }
   }
-  target.busy = false;
+  target.busy = null;
   await loadPhotos(target);
   if (added) save(true); // 一覧の枚数を描き直し、データを消されにくくする
   const notes = [];
   if (added) notes.push(`写真を${added}枚追加しました。`);
   if (full) notes.push(PHOTO_ERROR);
   if (unreadable) notes.push(`${unreadable}枚は読み込めませんでした。`);
-  if (files.length > room) notes.push(`1か所${Photos.LIMIT}枚までなので、残りは追加していません。`);
+  if (files.length > room) notes.push(`${date ? "1回の訪問" : "場所全体"}に${Photos.LIMIT}枚までなので、残りは追加していません。`);
   toast(notes.join(""));
 }
 
 function openPhoto(target, photo, url) {
+  const { dates } = Store.get(target.id);
+  const current = dates.includes(photo.date) ? photo.date : "";
   const change = async (work, message, undo) => {
     try {
       await work();
@@ -472,6 +557,14 @@ function openPhoto(target, photo, url) {
   };
   viewer.replaceChildren(
     h("img", { src: url, alt: `${PLACE_BY_ID.get(target.id).name}の写真` }),
+    dates.length > 0 && h("label", { class: "photo-date" }, "いつの写真",
+      h("select", { onchange: (e) => {
+        const date = e.target.value;
+        viewer.close();
+        change(() => Photos.setDate([photo.id], date || null), `写真を${date ? showDate(date) : "場所全体"}に移しました`,
+          () => change(() => Photos.setDate([photo.id], photo.date), "写真を元の日付に戻しました"));
+      } },
+      [...dates].reverse().concat("").map((date) => h("option", { value: date, selected: date === current }, date ? showDate(date) : "場所全体")))) || "",
     h("div", { class: "actions" },
       h("button", { type: "button", class: "btn", onclick: () => {
         viewer.close();
@@ -524,7 +617,7 @@ async function importRecords(file) {
   try {
     const data = JSON.parse(await file.text());
     next = Store.check(data);
-    if (data.photos !== undefined) photos = Photos.decode(data.photos);
+    if (data.photos !== undefined) photos = Photos.decode(data.photos, (place) => Store.onlyDate(next, place));
   } catch (e) {
     toast("このファイルは読み込めません。今の記録はそのままです。");
     return;
@@ -604,6 +697,10 @@ addEventListener("hashchange", route);
 addEventListener("storage", (e) => { if (e.key === Store.KEY) { Store.reload(); render(); } });
 route();
 Photos.ready.then(() => { if (Photos.total()) render(); }, () => {});
+// 訪問ごとに分ける前の写真は、訪問が1日だけの場所なら、その日の写真として引き継ぐ
+const visitsAtStart = Store.all();
+Photos.fillDates((place) => Store.onlyDate(visitsAtStart, place))
+  .then((changed) => { if (changed && album) loadPhotos(album); }, () => {});
 
 if ("serviceWorker" in navigator && location.protocol !== "file:") {
   navigator.serviceWorker.register("sw.js").catch(() => {});
